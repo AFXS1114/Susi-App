@@ -1,0 +1,32 @@
+[
+  {
+    "collectionGroup": "readings",
+    "queryScope": "COLLECTION",
+    "fields": [
+      { "fieldPath": "roomId", "arrayConfig": "CONTAINING" },
+      { "fieldPath": "period", "arrayConfig": "CONTAINING" },
+      { "fieldPath": "type", "arrayConfig": "CONTAINING" }
+    ]
+  },
+  {
+    "collectionGroup": "occupants",
+    "queryScope": "COLLECTION",
+    "fields": [
+      { "fieldPath": "roomId", "arrayConfig": "CONTAINING" },
+      { "fieldPath": "moveOutDate", "arrayConfig": "ASCENDING" }
+    ]
+  },
+  {
+    "collectionGroup": "leases",
+    "queryScope": "COLLECTION",
+    "fields": [{ "fieldPath": "roomId", "arrayConfig": "CONTAINING" }]
+  },
+  {
+    "collectionGroup": "bills",
+    "queryScope": "COLLECTION",
+    "fields": [
+      { "fieldPath": "period", "arrayConfig": "CONTAINING" },
+      { "fieldPath": "dueDate", "arrayConfig": "ASCENDING" }
+    ]
+  }
+]

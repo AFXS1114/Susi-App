@@ -1,0 +1,8 @@
+node_modules/
+.expo/
+dist/
+android/
+ios/
+firebase/.emulator*
+package-lock.json
+google-services.json

@@ -1,0 +1,38 @@
+rules_version = '2';
+
+// Susi - Cloud Storage Security Rules
+// Deny by default. Server-generated file names only (no user-built paths).
+// Paths: landlords/{uid}/photos/{serverGeneratedId}
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isOwner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
+    }
+
+    // JPEG / PNG / WebP only, capped at 5 MB.
+    function validImage() {
+      return (request.resource.contentType == 'image/jpeg'
+        || request.resource.contentType == 'image/png'
+        || request.resource.contentType == 'image/webp')
+        && request.resource.size <= 5242880;
+    }
+
+    match /landlords/{uid}/photos/{file} {
+      allow read: if isOwner(uid);
+      allow write: if isOwner(uid)
+        && validImage()
+        // File names must be an opaque server id (no dots => no traversal).
+        && file.matches('^[a-f0-9-]{8,64}$');
+
+      allow delete: if isOwner(uid)
+        && get(/databases/$(defaultDatabase)/documents/landlords/$(uid))
+            .data.keys().hasAll(['deletionRequestedAt']);
+    }
+
+    // Everything else stays denied.
+  }
+}

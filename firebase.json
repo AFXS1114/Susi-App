@@ -1,0 +1,26 @@
+{
+  "firestore": {
+    "rules": "firebase/firestore.rules",
+    "indexes": "firebase/firestore.indexes.json",
+    "emulator": {
+      "port": 8080
+    }
+  },
+  "auth": {
+    "emulator": {
+      "port": 9099
+    }
+  },
+  "storage": {
+    "rules": "firebase/storage.rules",
+    "emulator": {
+      "port": 9199
+    }
+  },
+  "emulators": {
+    "ui": {
+      "enabled": true,
+      "port": 4000
+    }
+  }
+}

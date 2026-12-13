@@ -1,0 +1,1 @@
+cd "C:\Users\LENOVO\CODING PROJECTS\mobile apps\Susi" && npx tsc --noEmit

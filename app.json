@@ -1,0 +1,20 @@
+{
+  "expo": {
+    "name": "Susi",
+    "slug": "susi",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "com.AFXS.susi",
+    "android": {
+      "package": "com.AFXS.susi",
+      "adaptiveIcon": {
+        "backgroundColor": "#0F4C5C",
+        "foreground": "./assets/icon.png"
+      },
+      "permissions": ["SCHEDULE_EXACT_ALARM", "POST_NOTIFICATIONS", "READ_PHONE_NUMBERS"]
+    },
+    "newArchEnabled": true,
+    "plugins": ["expo-router", "expo-notifications"]
+  }
+}

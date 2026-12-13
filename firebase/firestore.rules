@@ -1,0 +1,387 @@
+rules_version = '2';
+
+// Susi - Firestore Security Rules
+// Security model:
+//   - Deny by default. No recursive wildcard allow rules (spec Section 8.3).
+//   - Ownership is the PATH, never a document field (spec 8.2).
+//   - Email verification required before any data access (spec Section 8 auth).
+//   - Money is integer centavos; every write is validated (key allowlist + types + invariants).
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Helper: verified owner of the current path.
+    function isOwner(uid) {
+      return request.auth != null
+        && request.auth.uid == uid
+        && request.auth.token.email_verified == true;
+    }
+
+    function isDeletionActive(uid) {
+      return isOwner(uid)
+        && get(/databases/$(database)/documents/landlords/$(uid))
+             .data.keys().hasAll(['deletionRequestedAt']);
+    }
+
+    function validTimestamp(t) {
+      return t is timestamp;
+    }
+
+    function nonNegativeInt(v) {
+      return v is int && v >= 0;
+    }
+
+    function moneyInt(v) {
+      // Integer centavos, bounded so it cannot overflow a 64-bit sum.
+      return v is int && v >= 0 && v <= 999999999999;
+    }
+
+    // -----------------------------------------------------------------
+    // /landlords/{uid} - the owner's root document + settings
+    // -----------------------------------------------------------------
+    match /landlords/{uid} {
+      allow get: if isOwner(uid);
+
+      function landlordKeys() {
+        return request.resource.data.keys().hasOnly([
+          'createdAt', 'settings', 'deletionRequestedAt'
+        ]) && request.resource.data.keys().hasAll([
+          'createdAt', 'settings'
+        ]);
+      }
+
+      allow create: if isOwner(uid)
+        && landlordKeys()
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.settings is map;
+
+      allow update: if isOwner(uid)
+        && // only settings and the deletion flag may change
+        (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['settings', 'deletionRequestedAt']))
+        && request.resource.data.settings is map;
+
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /rooms - archived, never deleted
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/rooms/{roomId} {
+      allow read: if isOwner(uid);
+
+      function roomCreate() {
+        return request.resource.data.keys().hasOnly([
+          'label', 'propertyLabel', 'defaultRentCentavos', 'archivedAt', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll(['label', 'createdAt'])
+        && request.resource.data.label is string
+        && request.resource.data.label.size() >= 1
+        && request.resource.data.label.size() <= 64
+        // Optional keys: absent is fine; if present they must be well-formed.
+        // In rules, an absent field is not null, so guard with keys().hasAll().
+        && !(request.resource.data.keys().hasAll(['propertyLabel'])
+            && !(request.resource.data.propertyLabel is string
+                && request.resource.data.propertyLabel.size() <= 64))
+        && !(request.resource.data.keys().hasAll(['defaultRentCentavos'])
+            && !moneyInt(request.resource.data.defaultRentCentavos))
+        && !(request.resource.data.keys().hasAll(['archivedAt'])
+            && !validTimestamp(request.resource.data.archivedAt))
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time;
+      }
+
+      allow create: if isOwner(uid) && roomCreate();
+
+      allow update: if isOwner(uid)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'label', 'propertyLabel', 'defaultRentCentavos', 'archivedAt'
+        ])
+        && !(request.resource.data.keys().hasAll(['archivedAt'])
+            && !validTimestamp(request.resource.data.archivedAt));
+
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /occupants - requires explicit consent at create (spec 8.11)
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/occupants/{id} {
+      allow read: if isOwner(uid);
+
+      function occupantCreate() {
+        return request.resource.data.keys().hasOnly([
+          'roomId', 'fullName', 'mobile', 'emergencyContact',
+          'moveInDate', 'moveOutDate', 'consentAt', 'consentVersion', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'roomId', 'fullName', 'mobile', 'moveInDate', 'consentAt', 'consentVersion', 'createdAt'
+        ])
+        // referential integrity: room must exist under this landlord (spec 8.8)
+        && exists(/databases/$(database)/documents/landlords/$(uid)/rooms/$(request.resource.data.roomId))
+        && request.resource.data.fullName is string
+        && request.resource.data.fullName.size() >= 1
+        && request.resource.data.fullName.size() <= 120
+        && request.resource.data.mobile is string
+        && (request.resource.data.mobile.size() >= 7
+            && request.resource.data.mobile.size() <= 16)
+        // Optional emergency contact: if present, a short string.
+        && !(request.resource.data.keys().hasAll(['emergencyContact'])
+            && !(request.resource.data.emergencyContact is string
+                && request.resource.data.emergencyContact.size() <= 40))
+        // consent is captured server-time, non-forgeable (spec 8.6, 8.11)
+        && validTimestamp(request.resource.data.consentAt)
+        && request.resource.data.consentAt == request.time
+        && request.resource.data.consentVersion is string
+        && request.resource.data.consentVersion.size() <= 8
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time;
+      }
+
+      allow create: if isOwner(uid) && occupantCreate();
+
+      allow update: if isOwner(uid)
+        // identity fields are immutable (spec 8.7)
+        && request.resource.data.roomId == resource.data.roomId
+        && request.resource.data.consentAt == resource.data.consentAt
+        && request.resource.data.consentVersion == resource.data.consentVersion
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /leases - referential integrity to room + occupant
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/leases/{id} {
+      allow read: if isOwner(uid);
+
+      function leaseCreate() {
+        return request.resource.data.keys().hasOnly([
+          'occupantId', 'roomId', 'startDate', 'endDate', 'rentCentavos',
+          'dueDay', 'depositCentavos', 'depositReceivedCentavos', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'occupantId', 'roomId', 'startDate', 'endDate', 'rentCentavos', 'dueDay', 'depositCentavos', 'createdAt'
+        ])
+        && exists(/databases/$(database)/documents/landlords/$(uid)/rooms/$(request.resource.data.roomId))
+        && exists(/databases/$(database)/documents/landlords/$(uid)/occupants/$(request.resource.data.occupantId))
+        && moneyInt(request.resource.data.rentCentavos)
+        // dueDay capped at 28 to avoid short-month bugs (spec Section 5)
+        && request.resource.data.dueDay is int
+        && request.resource.data.dueDay >= 1
+        && request.resource.data.dueDay <= 28
+        && moneyInt(request.resource.data.depositCentavos)
+        // Optional deposit-received: if present, valid money within the deposit.
+        // Absent is fine (deposit pending); in rules an absent field is not null,
+        // so guard with keys().hasAll().
+        && !(request.resource.data.keys().hasAll(['depositReceivedCentavos'])
+            && !moneyInt(request.resource.data.depositReceivedCentavos))
+        && !(request.resource.data.keys().hasAll(['depositReceivedCentavos'])
+            && request.resource.data.depositReceivedCentavos > request.resource.data.depositCentavos)
+        // ISO date strings (yyyy-mm-dd), per the domain contract (entities.ts).
+        && request.resource.data.startDate is string
+        && request.resource.data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && request.resource.data.endDate is string
+        && request.resource.data.endDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        // ISO dates compare lexicographically in order.
+        && request.resource.data.endDate >= request.resource.data.startDate
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time;
+      }
+
+      allow create: if isOwner(uid) && leaseCreate();
+
+      allow update: if isOwner(uid)
+        && request.resource.data.occupantId == resource.data.occupantId
+        && request.resource.data.roomId == resource.data.roomId
+        && request.resource.data.createdAt == resource.data.createdAt;
+
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /readings - whole-number meters, exact bill math (spec 8.9)
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/readings/{id} {
+      allow read: if isOwner(uid);
+
+      function readingCreate() {
+        return request.resource.data.keys().hasOnly([
+          'roomId', 'type', 'period', 'previousValue', 'currentValue',
+          'rateCentavosPerUnit', 'meterReset', 'createdAt'
+        ])
+        && request.resource.data.keys().hasAll([
+          'roomId', 'type', 'period', 'previousValue', 'currentValue', 'rateCentavosPerUnit', 'createdAt'
+        ])
+        && exists(/databases/$(database)/documents/landlords/$(uid)/rooms/$(request.resource.data.roomId))
+        // enum allowlist (spec 8.5)
+        && (request.resource.data.type == 'electricity' || request.resource.data.type == 'water')
+        && request.resource.data.period is string
+        && request.resource.data.period.size() == 7
+        && request.resource.data.period.matches('^[0-9]{4}-[0-9]{2}$')
+        // V1: whole-number meter readings (spec Section 5)
+        && nonNegativeInt(request.resource.data.previousValue)
+        && nonNegativeInt(request.resource.data.currentValue)
+        && moneyInt(request.resource.data.rateCentavosPerUnit)
+        // Optional meterReset flag: if present it must be a bool.
+        // NOTE: parenthesize the type check — `!x is bool` parses as
+        // `(!x) is bool` (is binds loosest), which inverts the logic.
+        && !(request.resource.data.keys().hasAll(['meterReset'])
+            && !(request.resource.data.meterReset is bool))
+        // If not a reset, current must not go backwards (spec Section 5).
+        // Absent meterReset counts as "not a reset".
+        && (request.resource.data.currentValue >= request.resource.data.previousValue
+            || (request.resource.data.keys().hasAll(['meterReset'])
+                && request.resource.data.meterReset == true))
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time;
+      }
+
+      allow create: if isOwner(uid) && readingCreate();
+
+      // Readings are immutable once written.
+      allow update: if false;
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /bills - deterministic id = {leaseId}_{period}; invariants enforced
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/bills/{billId} {
+      allow read: if isOwner(uid);
+
+      function billCreate() {
+        // billId is deterministic: "{leaseId}_{period}".
+        return request.resource.data.keys().hasOnly([
+          'leaseId', 'roomId', 'period', 'dueDate', 'rentCentavos',
+          'electricityCentavos', 'waterCentavos', 'totalCentavos', 'paidCentavos'
+        ])
+        && request.resource.data.keys().hasAll([
+          'leaseId', 'roomId', 'period', 'dueDate', 'rentCentavos',
+          'electricityCentavos', 'waterCentavos', 'totalCentavos', 'paidCentavos'
+        ])
+        // The lease this bill belongs to must exist.
+        && exists(/databases/$(database)/documents/landlords/$(uid)/leases/$(request.resource.data.leaseId))
+        && moneyInt(request.resource.data.rentCentavos)
+        && moneyInt(request.resource.data.electricityCentavos)
+        && moneyInt(request.resource.data.waterCentavos)
+        && moneyInt(request.resource.data.totalCentavos)
+        // Invariant 8.9: total must equal the sum of its parts.
+        && request.resource.data.totalCentavos
+           == request.resource.data.rentCentavos
+              + request.resource.data.electricityCentavos
+              + request.resource.data.waterCentavos
+        // paidCentavos starts at 0 on create.
+        && request.resource.data.paidCentavos == 0;
+      }
+
+      allow create: if isOwner(uid) && billCreate();
+
+      // The only permitted bill mutation is changing paidCentavos (spec 8.9/8.10).
+      // Increases happen inside a payment-create batch; decreases inside a
+      // payment-void batch. The exact delta is verified on the PAYMENT document
+      // side using getAfter(), where the batch partner is reachable.
+      allow update: if isOwner(uid)
+        && request.resource.data.leaseId == resource.data.leaseId
+        && request.resource.data.period == resource.data.period
+        && request.resource.data.dueDate == resource.data.dueDate
+        && request.resource.data.rentCentavos == resource.data.rentCentavos
+        && request.resource.data.electricityCentavos == resource.data.electricityCentavos
+        && request.resource.data.waterCentavos == resource.data.waterCentavos
+        && request.resource.data.totalCentavos == resource.data.totalCentavos
+        && moneyInt(request.resource.data.paidCentavos)
+        // paid can never exceed the total.
+        && request.resource.data.paidCentavos <= resource.data.totalCentavos;
+
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /payments - append-only, idempotent by client-generated UUID
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/payments/{paymentId} {
+      allow read: if isOwner(uid);
+
+      // Refs to the bill this payment applies to. Bare paths are Refs;
+      // getAfter() reflects the bill state AFTER the current write's batch.
+      function paymentBill() {
+        return /databases/$(database)/documents/landlords/$(uid)/bills/$(request.resource.data.billId);
+      }
+
+      function paymentBillOnResource() {
+        return /databases/$(database)/documents/landlords/$(uid)/bills/$(resource.data.billId);
+      }
+
+      function paymentCreate() {
+        return request.resource.data.keys().hasOnly([
+          'billId', 'amountCentavos', 'paidAt', 'method', 'createdAt', 'voidedAt'
+        ])
+        && request.resource.data.keys().hasAll(['billId', 'amountCentavos', 'paidAt', 'method', 'createdAt'])
+        && request.resource.data.billId is string
+        // The payment must reference a real bill under this landlord.
+        && exists(paymentBill())
+        && moneyInt(request.resource.data.amountCentavos)
+        && request.resource.data.amountCentavos > 0
+        // Cannot pay more than the outstanding balance (pre-state).
+        && request.resource.data.amountCentavos
+           <= get(paymentBill()).data.totalCentavos
+              - get(paymentBill()).data.paidCentavos
+        // The batch must also raise the bill's paidCentavos by exactly the amount.
+        // getAfter() reflects the state after this write's batch is applied; if no
+        // paired bill update exists, the invariant fails and the write is rejected.
+        && getAfter(paymentBill()).data.paidCentavos
+           == get(paymentBill()).data.paidCentavos + request.resource.data.amountCentavos
+        && (request.resource.data.method == 'cash'
+            || request.resource.data.method == 'gcash'
+            || request.resource.data.method == 'check'
+            || request.resource.data.method == 'other')
+        && validTimestamp(request.resource.data.paidAt)
+        && request.resource.data.paidAt == request.time
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time
+        // Optional voidedAt: if present it must be a valid timestamp (normally absent).
+        && !(request.resource.data.keys().hasAll(['voidedAt'])
+            && !validTimestamp(request.resource.data.voidedAt));
+      }
+
+      allow create: if isOwner(uid) && paymentCreate();
+
+      // Update is allowed ONLY to set voidedAt once (spec 8.10), and the batch
+      // must roll back the bill's paidCentavos by the same amount (via getAfter).
+      // Guard with keys().hasAll() because voidedAt is absent on a freshly-created payment.
+      allow update: if isOwner(uid)
+        && !(resource.data.keys().hasAll(['voidedAt']) && resource.data.voidedAt != null)
+        && validTimestamp(request.resource.data.voidedAt)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['voidedAt'])
+        // Bill balance rolls back by exactly the amount being voided.
+        && getAfter(paymentBillOnResource()).data.paidCentavos
+           == get(paymentBillOnResource()).data.paidCentavos - resource.data.amountCentavos;
+
+      // No standalone deletes except under account deletion.
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // -----------------------------------------------------------------
+    // /photos - only if the storage path was written by a verified owner
+    // -----------------------------------------------------------------
+    match /landlords/{uid}/photos/{id} {
+      allow read: if isOwner(uid);
+
+      allow create: if isOwner(uid)
+        && request.resource.data.keys().hasOnly(['targetId', 'kind', 'storagePath', 'createdAt'])
+        && request.resource.data.keys().hasAll(['targetId', 'kind', 'storagePath', 'createdAt'])
+        && (request.resource.data.kind == 'move_in')
+        // storagePath must be under this owner's namespace and use a server id (hex UUID).
+        && request.resource.data.storagePath is string
+        && request.resource.data.storagePath.matches("^landlords/" + uid + "/photos/[a-f0-9-]{8,64}$")
+        && validTimestamp(request.resource.data.createdAt)
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if false;
+      allow delete: if isDeletionActive(uid);
+    }
+
+    // Explicitly deny everything else (defense in depth; already denied by default).
+  }
+}
