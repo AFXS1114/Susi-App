@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "Susi",
-    "slug": "susi",
+    "slug": "susi-app",
     "version": "0.0.1",
     "orientation": "portrait",
     "userInterfaceStyle": "light",
@@ -12,9 +12,37 @@
         "backgroundColor": "#0F4C5C",
         "foreground": "./assets/icon.png"
       },
-      "permissions": ["SCHEDULE_EXACT_ALARM", "POST_NOTIFICATIONS", "READ_PHONE_NUMBERS"]
+      "permissions": [
+        "SCHEDULE_EXACT_ALARM",
+        "POST_NOTIFICATIONS",
+        "READ_PHONE_NUMBERS"
+      ]
     },
     "newArchEnabled": true,
-    "plugins": ["expo-router", "expo-notifications"]
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/24407603-f2da-424e-8a88-0fd9e55ed4e9",
+      "requestHeaders": {
+        "expo-channel-name": "preview"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-notifications",
+      "expo-updates"
+    ],
+    "extra": {
+      "router": {
+        "asyncRoutes": {
+          "web": true
+        }
+      },
+      "eas": {
+        "projectId": "24407603-f2da-424e-8a88-0fd9e55ed4e9"
+      }
+    },
+    "owner": "afxs14"
   }
 }
